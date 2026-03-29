@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>XRPL Dashboard</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+    <style>
+        body {
+            font-family: Arial;
+            margin: 20px;
+            background: #0f172a;
+            color: white;
+        }
+
+        h2 {
+            margin-bottom: 10px;
+        }
+
+        .container {
+            display: grid;
+            grid-template-columns: 2fr 1fr;
+            gap: 20px;
+        }
+
+        .card {
+            background: #1e293b;
+            padding: 15px;
+            border-radius: 10px;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+
+        th, td {
+            padding: 8px;
+            border-bottom: 1px solid #334155;
+            text-align: center;
+        }
+
+        .status-submitted { color: orange; }
+        .status-validated { color: #22c55e; }
+        .status-failed { color: #ef4444; }
+
+        .metric {
+            font-size: 18px;
+            margin-bottom: 8px;
+        }
+    </style>
+</head>
+<body>
+
+<h2>🚀 XRPL Transaction Dashboard</h2>
+
+<div class="container">
+
+    <!-- 📈 LATÊNCIA -->
+    <div class="card">
+        <h3>📈 Latência (s)</h3>
+        <canvas id="latencyChart"></canvas>
+    </div>
+
+    <!-- 📊 MÉTRICAS + STATUS -->
+    <div class="card">
+        <h3>📊 Métricas</h3>
+
+        <div class="metric">Total TX: <span id="totalTx">0</span></div>
+        <div class="metric">TPS: <span id="tps">0</span></div>
+        <div class="metric">Sucesso: <span id="success">0</span></div>
+        <div class="metric">Falha: <span id="failed">0</span></div>
+        <div class="metric">Última Latência: <span id="lastLatency">-</span></div>
+
+        <!-- 🔥 gráfico pequeno -->
+        <canvas id="statusChart" style="max-height: 150px; margin-top: 15px;"></canvas>
+    </div>
+
+</div>
+
+<br>
+
+<!-- 📋 TABELA -->
+<div class="card">
+    <h3>📋 Transações</h3>
+    <table id="txTable">
+        <thead>
+            <tr>
+                <th>Hora</th>
+                <th>Hash</th>
+                <th>Status</th>
+                <th>Latência</th>
+                <th>Fee</th>
+            </tr>
+        </thead>
+        <tbody></tbody>
+    </table>
+</div>
+
+<script>
+// 📈 gráfico de latência
+const latencyChart = new Chart(
+    document.getElementById('latencyChart'),
+    {
+        type: 'line',
+        data: {
+            labels: [],
+            datasets: [{
+                label: 'Latency (s)',
+                data: [],
+                tension: 0.2
+            }]
+        }
+    }
+);
+
+// 📊 gráfico de status (agora pequeno)
+const statusChart = new Chart(
+    document.getElementById('statusChart'),
+    {
+        type: 'doughnut',
+        data: {
+            labels: ['validated', 'failed'],
+            datasets: [{
+                data: [0, 0]
+            }]
+        }
+    }
+);
+
+// 📡 websocket
+const ws = new WebSocket("ws://localhost:8080/ws");
+
+let totalTx = 0;
+let success = 0;
+let failed = 0;
+
+let txTimestamps = [];
+const txStatusByHash = new Map();
+
+ws.onmessage = function(event) {
+    const data = JSON.parse(event.data);
+    const time = new Date();
+    const hash = data.hash || "";
+
+    // 🧠 TPS (janela 10s)
+    txTimestamps.push(time.getTime());
+    txTimestamps = txTimestamps.filter(t => time - t < 10000);
+    const tps = (txTimestamps.length / 10).toFixed(2);
+
+    // 📊 contadores
+    const prevStatus = hash ? txStatusByHash.get(hash) : null;
+    if (!prevStatus) {
+        totalTx++;
+        if (data.status === "validated") success++;
+        if (data.status === "failed") failed++;
+    } else if (prevStatus !== data.status) {
+        if (prevStatus === "validated") success--;
+        if (prevStatus === "failed") failed--;
+        if (data.status === "validated") success++;
+        if (data.status === "failed") failed++;
+    }
+
+    if (hash) {
+        txStatusByHash.set(hash, data.status);
+    }
+
+    const latencySec = (data.latency_ms || data.latency_ms === 0) && data.latency_ms >= 0
+        ? (data.latency_ms / 1000).toFixed(3)
+        : null;
+
+    document.getElementById("totalTx").innerText = totalTx;
+    document.getElementById("tps").innerText = tps;
+    document.getElementById("success").innerText = success;
+    document.getElementById("failed").innerText = failed;
+    document.getElementById("lastLatency").innerText = latencySec !== null ? `${latencySec} s` : "-";
+
+    // 📈 latência
+    if (latencySec !== null) {
+        latencyChart.data.labels.push(time.toLocaleTimeString());
+        latencyChart.data.datasets[0].data.push(parseFloat(latencySec));
+
+        if (latencyChart.data.labels.length > 30) {
+            latencyChart.data.labels.shift();
+            latencyChart.data.datasets[0].data.shift();
+        }
+
+        latencyChart.update();
+    }
+
+    // 📊 status chart (integrado)
+    statusChart.data.datasets[0].data = [success, failed];
+    statusChart.update();
+
+    // 📋 tabela
+    const tableBody = document.getElementById("txTable").querySelector("tbody");
+    let row = hash ? tableBody.querySelector(`tr[data-hash="${hash}"]`) : null;
+
+    if (row) {
+        row.querySelector(".cell-status").textContent = data.status;
+        row.querySelector(".cell-status").className = `cell-status status-${data.status}`;
+        row.querySelector(".cell-latency").textContent = latencySec !== null ? `${latencySec} s` : "-";
+        row.querySelector(".cell-fee").textContent = data.fee || "-";
+    } else {
+        row = tableBody.insertRow(0);
+        if (hash) {
+            row.dataset.hash = hash;
+        }
+        row.innerHTML = `
+            <td>${time.toLocaleTimeString()}</td>
+            <td>${hash ? hash.substring(0, 10) : "-"}</td>
+            <td class="cell-status status-${data.status}">${data.status}</td>
+            <td class="cell-latency">${latencySec !== null ? `${latencySec} s` : "-"}</td>
+            <td class="cell-fee">${data.fee || "-"}</td>
+        `;
+    }
+
+    if (tableBody.rows.length > 15) {
+        tableBody.deleteRow(15);
+    }
+};
+</script>
+
+</body>
+</html>
